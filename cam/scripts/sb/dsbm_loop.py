@@ -131,16 +131,43 @@ class Loop:
     def last_ckpt(self, net, k):
         return os.path.join(self.net_dir(net, k), f'epoch_{self.epochs(k) - 1:04d}.pt')
 
-    def run_parallel(self, jobs):
-        """jobs: list of (argv, env, logfile, cwd). Waits for all; raises if any failed."""
+    def run_parallel(self, jobs, retries=2):
+        """jobs: list of (argv, env, logfile, cwd) or of zero-argument callables returning one (a callable is called
+        again for a retry, e.g. train_job, which moves an incomplete run aside). Waits for all; raises if any failed.
+        Stall watchdog: a job whose log file has not grown for --stall seconds is killed and restarted (callables
+        only, at most `retries` times); 11-28, a training hung for hours in a data-loader deadlock."""
+        mk = [j if callable(j) else (lambda j=j: j) for j in jobs]
         if self.a.dry:
-            for j in jobs:
-                self.log('DRY ' + ' '.join(j[0]))
+            for f in mk:
+                self.log('DRY ' + ' '.join(f()[0]))
             return
-        procs = []
-        for argv, env, logf, cwd in jobs:
-            procs.append((subprocess.Popen(argv, env=env, cwd=cwd, stdout=open(logf, 'a'), stderr=subprocess.STDOUT), logf))
-        bad = [lf for p, lf in procs if p.wait() != 0]
+        def start(f):
+            argv, env, logf, cwd = f()
+            p = subprocess.Popen(argv, env=env, cwd=cwd, stdout=open(logf, 'a'), stderr=subprocess.STDOUT,
+                                 start_new_session=True)
+            return p, logf
+        live = [[f, *start(f), 0] for f in mk]       # factory, process, log, retries used
+        bad = []
+        while live:
+            time.sleep(min(30.0, max(0.2, self.a.stall / 4)))
+            for item in list(live):
+                f, p, logf, used = item
+                rc = p.poll()
+                if rc is not None:
+                    live.remove(item)
+                    if rc != 0:
+                        bad.append(logf)
+                    continue
+                if time.time() - os.path.getmtime(logf) > self.a.stall:
+                    os.killpg(p.pid, 9); p.wait()
+                    self.log(f'stalled ({self.a.stall}s without output), killed: {logf}')
+                    live.remove(item)
+                    if used < retries and callable(jobs[mk.index(f)]):
+                        p2, logf2 = start(f)
+                        live.append([f, p2, logf2, used + 1])
+                        self.log(f'restarted ({used + 1}/{retries}): {logf2}')
+                    else:
+                        bad.append(logf)
         if bad:
             raise RuntimeError(f'failed: {bad}')
 
@@ -247,9 +274,9 @@ class Loop:
         n_train = a.train_samples or len(glob.glob(f'{D}/RB_small_train/*gpickle'))
         if not st.get('trained'):
             self.log(f'iteration {k}: training ({self.epochs(k)} epochs)')
-            jobs = [self.train_job('fwd', k, self.gpus[0])]
-            if a.mode == 'dsbm':
-                jobs.append(self.train_job('bwd', k, self.gpus[1]))
+            nets = [('fwd', self.gpus[0])] + ([('bwd', self.gpus[1])] if a.mode == 'dsbm' else [])
+            jobs = [(lambda n=n, g=g: self.train_job(n, k, g)) for n, g in nets
+                    if not os.path.exists(self.last_ckpt(n, k))]   # a finished network is not retrained
             self.run_parallel(jobs)
             st['trained'] = True; self.save()
         self.evaluate_bg(k)
@@ -258,9 +285,9 @@ class Loop:
             self.log(f'iteration {k}: tracing')
             jobs = []
             if not self.trace_complete('fwd', k, graphs_trace):
-                jobs.append(self.trace_job('fwd', k, self.gpus[0], graphs_trace))
+                jobs.append(lambda: self.trace_job('fwd', k, self.gpus[0], graphs_trace))
             if a.mode == 'dsbm' and not self.trace_complete('bwd', k, graphs_trace):
-                jobs.append(self.trace_job('bwd', k, self.gpus[1], graphs_trace))
+                jobs.append(lambda: self.trace_job('bwd', k, self.gpus[1], graphs_trace))
             self.run_parallel(jobs)
             st['traced'] = True; self.save()
         if a.mode == 'dsbm' and not st.get('cached'):
@@ -348,6 +375,7 @@ def main():
     ap.add_argument('--target', type=int, default=None)
     ap.add_argument('--raw_final', action='store_true', help="dsbm: give N the generator's raw samples, not decoded")
     ap.add_argument('--dry', action='store_true')
+    ap.add_argument('--stall', type=int, default=1800, help='seconds without log output before a job is restarted')
     ap.add_argument('--train_samples', type=int, default=None, help='smoke tests only: first N training graphs')
     a = ap.parse_args()
     if a.collect_eval:

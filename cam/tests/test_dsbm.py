@@ -13,7 +13,7 @@
    the KaMIS labels of real training graphs have no conflicting edge under graph_edges.
 4. Iteration driver (scripts/sb/dsbm_loop.py): the stopping rule (at least min_iters; 3 changes within 0.03 for the
    validation statistic and 1 % for both cache costs; max_iters; target), the validation statistic read from a
-   training log (mean of the last 10 epochs), and the cache cost.
+   training log (mean of the last 10 epochs), the cache cost, and the stall watchdog of run_parallel.
 5. MCMC end distributions (scripts/sb/mcmc_labels.py): without the radius constraint the chain's long-run
    frequencies match pi_B(s) ∝ exp(|s| / T) over all independent sets of a small graph (exact enumeration, TV);
    with a small radius every sample is an independent set within the radius of a KaMIS solution. Negative
@@ -261,6 +261,33 @@ def test_mcmc_labels():
     e = np.array(edges).T
     assert (S[:, e[0]] * S[:, e[1]]).sum() == 0
     assert ((S[:, None, :] != K[None]).sum(-1).min(1) <= 2).all()
+
+
+def test_run_parallel_stall_watchdog():
+    """A job that produces no log output for --stall seconds is killed and restarted from its factory; a job that
+    stalls again after the allowed retries makes the call fail."""
+    sys.path.insert(0, os.path.join(CAM_ROOT, 'scripts', 'sb'))
+    import dsbm_loop as dl
+    msgs = []
+    fake = types.SimpleNamespace(a=types.SimpleNamespace(stall=2, dry=False), log=msgs.append)
+    calls = {'n': 0}
+    log = os.path.join(SCRATCH, 'stall.log')
+    open(log, 'w').close()
+    def job():
+        calls['n'] += 1
+        cmd = ['sleep', '60'] if calls['n'] == 1 else ['echo', 'ok']
+        return cmd, dict(os.environ), log, SCRATCH
+    t0 = time.time()
+    dl.Loop.run_parallel(fake, [job])
+    assert calls['n'] == 2 and time.time() - t0 < 20, (calls, msgs)
+    assert any('stalled' in m for m in msgs) and any('restarted' in m for m in msgs)
+    def always_stall():
+        return ['sleep', '60'], dict(os.environ), log, SCRATCH
+    try:
+        dl.Loop.run_parallel(fake, [always_stall], retries=1)
+        raise AssertionError('expected failure')
+    except RuntimeError:
+        pass
 
 
 tests = [(n, f) for n, f in list(globals().items()) if n.startswith('test_') and callable(f)]
