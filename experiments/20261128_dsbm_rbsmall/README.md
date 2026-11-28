@@ -36,3 +36,20 @@ nohup bash $E/align.sh d1_dsbm_w0.35 d1_dsbm_w0 d1_frozen_w0.35 d1_frozen_w0 > r
 ```
 
 结果：见状态文档与总报告。
+
+## D2、D3
+
+```bash
+bash $E/launch.sh d2_dsbm_w0.35_ipf --mode dsbm --omega 0.35 --init ipf --gpus 0,1
+bash $E/launch.sh d2_dsbm_w0.35_raw --mode dsbm --omega 0.35 --raw_final --gpus 2,3
+bash $E/launch.sh d3_dsbm_w0.5 --mode dsbm --omega 0.5 --gpus 4,5
+bash $E/launch.sh d3_dsbm_w1.0 --mode dsbm --omega 1.0 --gpus 6,7
+bash $E/launch.sh d3_frozen_w0.5 --mode frozen --omega 0.5 --logg $DS/logg_mkamisfix_w0.5_K4194304.pt --gpus 8
+bash $E/launch.sh d3_frozen_w1.0 --mode frozen --omega 1.0 --logg $DS/logg_mkamisfix_w1.0_K4194304.pt --gpus 8
+# align.sh for (d3_dsbm_w0.5, d3_frozen_w0.5) and (d3_dsbm_w1.0, d3_frozen_w1.0)
+```
+
+## D4：换终点分布
+
+每个终点三个 run（DSBM ω = 0.35、冻结配对 ω = 0.35、冻结配对 ω = 0），`d4.sh <名字> <标签集合> <ω=0.35 势函数> <DSBM 的两张卡> <冻结配对共用的卡>`。
+终点：单标签 `single_kamis`、`k128`、`plateau256`、MCMC 扰动（`mcmc_r6_T{1,0.5,0.25}_M128`，`cam/scripts/sb/mcmc_labels.py`）、`k128diffuco`。
