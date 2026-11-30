@@ -22,3 +22,17 @@ bash experiments/20261130_sb_mcmc_scratch/launch.sh 0 mcmc_r6_T0.25_M128 0.35 no
 bash experiments/20261130_sb_mcmc_scratch/launch.sh 1 mcmc_r6_T0.5_M128 0.35 none 0
 # eval_run.sh <gpu> <run name> 0.35 <training pid>
 ```
+
+## 三组对比（用户 11-30）
+
+三组都从零训练 400 epoch、单卡、同样的超参数；验证（选 best.pt）与评测都用 D3PM 后验采样器；报告验证锚点上的结果。
+
+| 组 | 终点 | 配对 | run |
+|---|---|---|---|
+| 1 | 单个 KaMIS 标签（`data/rb_small_sb/single_kamis_loaderorder.pt`，数据集自带标签） | 无：普通监督学习（ω = 0，原版余弦加噪） | `single_kamis_w0_s0`（GPU 2） |
+| 2 | KaMIS 多解 + 局部扰动，∝ exp(\|s\|/0.25)，半径 6 | 闭式薛定谔桥，ω = 0.35：每次抽完噪声起点，按 Sinkhorn 配对选终点 | `mcmc_r6_T0.25_M128_w0.35_s0`（GPU 0） |
+| 3 | 同上，T = 0.5 | 同上 | `mcmc_r6_T0.5_M128_w0.35_s0`（GPU 1） |
+
+```bash
+bash experiments/20261130_sb_mcmc_scratch/launch.sh 2 single_kamis 0 none 0
+```
