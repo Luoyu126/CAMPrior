@@ -1,6 +1,7 @@
 #!/bin/bash
 # 11-30 (user request): from-scratch SB-DIFUSCO on the perturbed, energy-weighted end distributions (MCMC around the KaMIS
-# multi-solutions, cam/scripts/sb/mcmc_labels.py), closed-form Sinkhorn coupling. Same launcher as stage E:
+# multi-solutions, cam/scripts/sb/mcmc_labels.py), closed-form Sinkhorn coupling. Sampler: D3PM posterior (user decision
+# 11-30, docs/20261130/decision_sb_sampler.md; it selects best.pt through the per-epoch validation). Otherwise as stage E:
 # KaMIS optima. Training identical to experiments/20261125_sbdifusco_rbsmall_labelvar/launch.sh (1E): 50 steps, cosine,
 # 400 epochs, batch 40 on one GPU, AdamW 2e-4, soft targets. Only the label set and its weighting change:
 #   <set> is data/rb_small_sb/<set>_loaderorder.pt (built by cam/scripts/sb/neighborhood_labels.py or a sibling
@@ -55,6 +56,6 @@ nohup "$CAM_ACCELERATE" launch --mixed_precision=no --num_processes=1 --main_pro
     --num_h 64 --num_l 8 --num_tp 50 --diffusion_schedule cosine --batch_size 40 \
     --optimizer AdamW --lr 0.0002 --epochs "$EPOCHS" --weight_decay 0.0001 --lr_scheduler cosine-decay \
     --patience 1000 --save_every_epoch --num_t 50 --num_k 20 --inference_schedule linear --num_workers 4 \
-    --heat_lambda 0 --heat_until 0.5 --difusco_sampler renoise "${LABEL[@]}" "${RES[@]}" \
+    --heat_lambda 0 --heat_until 0.5 --difusco_sampler posterior "${LABEL[@]}" "${RES[@]}" \
     --do_train --save_dir "$OUT" --wandb_name SLVUL --wandb_run_name "$RUN" > "$LOG" 2>&1 &
 echo "$RUN pid $! gpu $GPU"
