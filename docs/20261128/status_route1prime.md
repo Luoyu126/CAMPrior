@@ -4,12 +4,12 @@
 
 ## 正在跑的任务
 
-（11-28 13:15 UTC 更新。运行目录 `runs/experiments/20261128_dsbm_rbsmall/20261128_dsbm_rbsmall_<名字>/`。驱动脚本能从 `state.json` 续跑：
+（11-30 09:00 UTC 更新。运行目录 `runs/experiments/20261128_dsbm_rbsmall/20261128_dsbm_rbsmall_<名字>/`。驱动脚本能从 `state.json` 续跑：
 容器被终止后，用 `experiments/20261128_dsbm_rbsmall/launch.sh <名字> <同样的参数>` 重新启动即可（参数记在各 run 的 `state.json` 的 `args`）。）
 
 | 任务 | 驱动进程 | GPU | 预计结束（UTC） |
 |---|---|---|---|
-| D4 k128diffuco（DSBM 01:30、两个冻结对照 03:16 启动，对齐脚本已接上） | 4147664 / 643267 / 643280 | 3、4 / 2 / 2 | 约 11-30 13:00 |
+| D4 k128diffuco（DSBM 01:30、两个冻结对照 03:16 启动，对齐脚本已接上） | 4147664 / 643267 / 643280 | 3、4 / 2 / 2 | 约 11-30 16:00 |
 
 所有 D4 run 结束后：写 D4 判定、总报告定稿。
 
