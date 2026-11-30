@@ -6,12 +6,12 @@
 
 | 任务 | 进程 | 设备 | 预计结束（UTC） |
 |---|---|---|---|
-| R0 小图 DASBS（sb）+ 缓冲区 + cap（`20261130_dasbs_v2_small_sb_s0_bufcap`） | 3071040 | CPU 8 线程 | 待估 |
-| R0 小图 memoryless（ml）+ 缓冲区 + cap（`20261130_dasbs_v2_small_ml_s0_bufcap`） | 3071052 | CPU 8 线程 | 待估 |
+| R0 小图 DASBS（sb）+ 缓冲区 + cap（`20261130_dasbs_v2_small_sb_s0_bufcap`），训练后自动精确评测（`eval_small_sb.log`） | 3071040 | CPU 8 线程 | 训练约 01:20，评测约 02:30 |
+| R0 小图 memoryless（ml）+ 缓冲区 + cap（`20261130_dasbs_v2_small_ml_s0_bufcap`），训练后自动精确评测 | 3071052 | CPU 8 线程 | 训练约 00:40，评测约 01:50 |
 | RB-small 控制器预训练，sb 参考（α = 0.5）（`20261130_dasbs_v2_pretrain_sb_s0`） | 3078642 | GPU 3 | 100 epoch，待估 |
 | RB-small 控制器预训练，ml 参考（α = 0）（`20261130_dasbs_v2_pretrain_ml_s0`） | 3078667 | GPU 4 | 同上 |
 
-（另有路线 1 的三组从零训练实验在 GPU 0–2，见 `experiments/20261130_sb_mcmc_scratch/README.md`。）
+（另有路线 1 的三组从零训练实验在 GPU 0–2，22:46 / 22:58 启动，训练约 03:10–03:20 结束，之后评锚点和测试集，见 `experiments/20261130_sb_mcmc_scratch/README.md`。）
 
 ## 执行记录
 
