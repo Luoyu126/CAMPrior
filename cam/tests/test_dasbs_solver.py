@@ -8,6 +8,9 @@ The training targets of the solver are checked at the population level against t
 equal the exact controller (ctrl-AM) or corrector (corr-DM). Acceptance 1 of 2B is the memoryless case: with the
 memoryless reference the corrector is identically 1 and the ctrl-AM target is the plain Boltzmann ratio, whose
 conditional mean is the M2 controller (math_route2.md corollary 7.2).
+Route-2 restart options (docs/20261130/plan_route2_v2.md): the smooth controller cap, the warm-start target (its
+conditional mean under the memoryless reference is the exact controller of the bridge to the label distribution), the
+rolling buffer, and the low learning rate.
 (Own runner like test_block_labels.py; the test_* functions are also pytest-compatible.)
 """
 import math
@@ -296,6 +299,89 @@ def test_ema_update():
     ema_update(a, b, 0.9)
     assert torch.allclose(a.weight, 0.9 * w0 + 0.1 * wb) and float(a.k) == 5.0
 
+
+
+def test_cap_is_smooth_upper_bound():
+    """log Phi = c - softplus(c - u) <= c, ~u when u << c, ~c when u >> c; c(t) = log(2 / Gamma(t, t + h)); the
+    tau-leaping flip probability G/2 * Phi is 1 (clamped) above c for every step no shorter than h."""
+    ref = D.UniformFlipReference('log_linear', 1.0, 0.5)
+    h = 0.02
+    cap = dasbs_mod.make_cap_fn(ref, h)
+    t = torch.tensor([[0.0, 0.3, 0.97]])
+    c = cap(t)
+    G = ref.integral(t.double(), (t.double() + h).clamp(max=1))
+    assert torch.allclose(c, math.log(2) - torch.log(G))
+    u = torch.tensor([[-30.0, 0.0, 200.0]])
+    out = c - torch.nn.functional.softplus(c - u)
+    assert bool((out <= c).all())
+    assert abs(out[0, 0] - u[0, 0]) < 1e-6 and abs(out[0, 2] - c[0, 2]) < 1e-6
+    assert bool((G[0, 2] / 2 * out[0, 2].exp() >= 1 - 1e-6))
+    mem = dasbs_mod.make_cap_fn(D.UniformFlipReference('log_linear', 1.0, 0.0), h)
+    assert torch.isinf(mem(torch.zeros(1, 1))).all()          # first memoryless step: no cap
+
+
+def test_pretrain_target_conditional_mean_is_exact_controller():
+    """Warm start (--dasbs_pretrain): under the memoryless reference the independent coupling of uniform x0 and labels
+    x1 is the SB, x_t | x1 has density K_{t,1}(x_t, x1), and the conditional mean of exp(target) with target
+    log K_{t,1}(x_t^i, x1) / K_{t,1}(x_t, x1) must equal the exact controller with phi_1 = the label distribution."""
+    ref = D.UniformFlipReference('log_linear', 1.0, 0.0)
+    n = 5
+    X = D.states(n, 10)
+    labels = torch.tensor([[1, 0, 1, 0, 0], [0, 1, 0, 1, 0], [0, 0, 1, 0, 1]], dtype=X.dtype)
+    nu = torch.tensor([0.5, 0.3, 0.2], dtype=torch.float64)
+    log_b = np.full(len(X), -np.inf)
+    for m, y in enumerate(labels):
+        log_b[int(D.state_indices(y[None])[0])] = math.log(nu[m])
+    eb = SimpleNamespace(states=X, log_b=log_b)
+    for t in (0.2, 0.6, 0.9):
+        exact = D.ExactBridge.controller_log_ratio(eb, ref, t)                  # (2^n, n)
+        logK = ref.log_kernel(X[:, None].double(), labels[None].double(), t, 1.0)  # (2^n, M)
+        post = torch.softmax(logK + nu.log()[None], 1)                           # p(x1 | x_t)
+        for k in range(len(X)):
+            xt = X[k].double()[None].expand(len(labels), -1)
+            tt = torch.full_like(xt, t)
+            r = ref.endpoint_flip_log_ratio(xt, labels.double(), tt, torch.ones_like(tt))   # (M, n)
+            mean = torch.log((post[k][:, None] * r.exp()).sum(0))
+            assert torch.allclose(mean, torch.as_tensor(exact[k]), atol=1e-9), (t, k)
+
+
+def test_buffer_refresh_reuse_and_reset():
+    """--dasbs_buffer: a graph without enough stored pairs forces a rollout; with refresh 0 later batches reuse the
+    store (no rollout); a temperature change clears it; at most K pairs are kept per graph."""
+    calls = []
+    fake = SimpleNamespace(store={}, store_tau=None, tau=1.0, refresh=0.0, num_kp=3, buffer_k=5, rollouts=0, reused=0,
+                           accelerator=SimpleNamespace(device='cpu'))
+    fake.graph_slices = lambda g: dasbs_mod.DASBS.graph_slices(fake, g)
+    g = SimpleNamespace(idx=torch.tensor([7, 9]), ptr=torch.tensor([0, 4, 10]), num_nodes=10)
+    def rollout():
+        calls.append(1)
+        x = torch.full((10, 3), float(len(calls)))
+        return x.clamp(max=1) * 0 + (len(calls) % 2), x.clamp(max=1) * 0 + 1
+    x0, x1 = dasbs_mod.DASBS.buffered_pairs(fake, g, rollout)
+    assert len(calls) == 1 and x0.shape == (10, 3) and fake.rollouts == 1
+    dasbs_mod.DASBS.buffered_pairs(fake, g, rollout)
+    assert len(calls) == 1 and fake.reused == 1                     # refresh 0: reuse
+    fake.refresh = 1.0
+    for _ in range(3):
+        dasbs_mod.DASBS.buffered_pairs(fake, g, rollout)
+    assert len(calls) == 4 and all(len(v) <= 5 for v in fake.store.values())
+    fake.refresh, fake.tau = 0.0, 0.5                                 # new temperature: store cleared, rollout forced
+    dasbs_mod.DASBS.buffered_pairs(fake, g, rollout)
+    assert len(calls) == 5 and all(len(v) == 3 for v in fake.store.values())
+
+
+def test_low_learning_rate_switch():
+    p = torch.nn.Parameter(torch.zeros(1))
+    opt = torch.optim.AdamW([p], lr=1e-3)
+    sch = torch.optim.lr_scheduler.LambdaLR(opt, lambda step: 1.0)
+    fake = SimpleNamespace(lr_low=5e-4, lr_low_tau=2.0, tau=4.0, scheduler=sch, optimizer=opt,
+                           accelerator=SimpleNamespace(print=lambda *a: None))
+    dasbs_mod.DASBS.set_low_lr(fake)
+    assert opt.param_groups[0]['lr'] == 1e-3
+    fake.tau = 2.0
+    dasbs_mod.DASBS.set_low_lr(fake)
+    sch.step()
+    assert abs(opt.param_groups[0]['lr'] - 5e-4) < 1e-15
 
 def main():
     tests = [(k, v) for k, v in sorted(globals().items()) if k.startswith('test_') and callable(v)]
