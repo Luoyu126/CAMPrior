@@ -372,6 +372,11 @@ shows only the items below).
     tau kept in the checkpoint), `--dasbs_loss_norm pred` (ctrl-AM terms divided by max(1, Phi), same stationary
     point), `--dasbs_skip_overflow` (skip and count controller batches whose ratios are not representable),
     `--dasbs_ema d` (parameter EMA for evaluation and best.pt; raw weights in `*_raw.pt`).
+    Route-2 restart (`docs/20261130/plan_route2_v2.md`, all off by default): `--dasbs_buffer K --dasbs_refresh p`
+    (per-graph rolling buffer of (x0, x1) pairs), `--dasbs_tau_steps a,b,.. --dasbs_stage_epochs E` (piecewise-constant
+    temperature), `--dasbs_lr_low lr --dasbs_lr_low_tau T`, `--dasbs_cap` (smooth controller cap
+    log Phi = c - softplus(c - u), c = log(2 / Gamma(t, t + h))), `--dasbs_pretrain LS` (controller warm start on
+    label pairs with the reference endpoint ratio as target). Tests in `tests/test_dasbs_solver.py`.
 72. Route 1' (DSBM, `docs/20261128/plan_route1prime.md`): `utils/sb_coupling.label_log_weights` (pi1 uniform or
     ∝ exp(|s| / T)); `DIFUSCO.reverse_starts` draws the backward network's starting labels with these weights
     (`CAM_SB_STARTS_TEMP`, default uniform as before); `scripts/sb/imf_cache.py independent --temp T`;
