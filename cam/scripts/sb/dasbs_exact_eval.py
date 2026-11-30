@@ -28,7 +28,7 @@ import torch
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '..'))
 import models                                      # noqa: E402
 from datasets.mis import Dataset                   # noqa: E402
-from solvers.dasbs import DASBSNet, corrector_log_bound, gamma_integral   # noqa: E402
+from solvers.dasbs import DASBSNet, corrector_log_bound, gamma_integral, make_cap_fn   # noqa: E402
 from utils import dasbs as D                       # noqa: E402
 
 
@@ -37,7 +37,10 @@ def build_net(args, reference):
                                       time_scale=args.time_scale)
     corr = models.EncodeProcessDecode(n_layers=args.num_l, hidden_dim=args.num_h, out_channels=1, problem='mis',
                                       time_scale=args.time_scale)
-    net = DASBSNet(ctrl, corr, corrector_log_bound(reference))
+    cap = None
+    if getattr(args, 'dasbs_cap', False):        # same cap as training: h = smallest step of the sampling grid
+        cap = make_cap_fn(reference, float(torch.diff(D.time_grid(args.num_t, args.dasbs_grid)).min()))
+    net = DASBSNet(ctrl, corr, corrector_log_bound(reference), cap_fn=cap)
     if args.ckpt:
         net.load_state_dict(torch.load(args.ckpt, map_location='cpu', weights_only=True))
     return net.eval()
@@ -118,6 +121,7 @@ def main():
     ap.add_argument('--beta', type=float, default=2.0)
     ap.add_argument('--limit', type=int, default=-1)
     ap.add_argument('--no_floor', action='store_true')
+    ap.add_argument('--dasbs_cap', action='store_true', help='the run was trained with --dasbs_cap')
     args = ap.parse_args()
     torch.set_num_threads(int(os.environ.get('OMP_NUM_THREADS', '4')))
     reference = D.UniformFlipReference(args.dasbs_schedule, args.dasbs_gamma, args.dasbs_alpha)
