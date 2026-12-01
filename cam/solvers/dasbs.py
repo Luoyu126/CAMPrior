@@ -535,7 +535,10 @@ class DASBS(ULSolver):
             _, prev, q = tau_leap(net, graph, x, self.reference, self.grid_eval, return_last=True)
             score = prev * (1 - q) + (1 - prev) * q          # P(bit = 1 after the last step)
             if not self.skip_decode:
-                energy, _ = self.problem.evaluate(graph, score)
+                energy, final = self.problem.evaluate(graph, score)
+                if os.environ.get('CAM_CHAIN_DUMP'):
+                    from utils.chain_dump import chain_dump
+                    chain_dump(graph, torch.bernoulli(score), final)
             else:
                 energy, _ = self.problem.energy_func(graph, score)
             best.append(energy)

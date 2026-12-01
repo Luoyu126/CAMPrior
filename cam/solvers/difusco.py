@@ -508,7 +508,11 @@ class DIFUSCO(SLSolver):
                 else:
                     solution = self.categorical_posterior(t2, t1, x0_pred_prob, solution)
     
+            raw_end = solution.clone()
             best_energy, final = self.problem.evaluate(graph, solution)
+            if self.solution_type == 'node' and os.environ.get('CAM_CHAIN_DUMP'):
+                from utils.chain_dump import chain_dump
+                chain_dump(graph, raw_end, final)
             if self.solution_type == 'node' and os.environ.get('CAM_SB_PAIR_TRACE'):
                 # the backward sampler ends on a start z, not a solution: record the raw sample, not the decoding;
                 # CAM_SB_TRACE_RAW=1 records the raw sample of the forward sampler too (route 1' D2, plan §2.3)
