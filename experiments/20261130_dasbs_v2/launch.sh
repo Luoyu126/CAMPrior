@@ -7,6 +7,7 @@
 # Env: TAUS (default 2,1,0.5,0.2,0.1,0.05), STAGE (epochs per temperature, default 20), BUF (default 32), REFRESH
 #      (default 0.3), INIT (checkpoint, default the pretrain run's last EMA epoch of the same mode), TAG,
 #      LOSS (controller loss am | dm, default am; dm = ctrl-DM with importance weights, mode ml and BUF=0 only).
+#      KP (chains per graph per rollout, default 10), BS (graphs per batch, default 40), SPE (graphs per epoch, default 4000).
 # Usage: bash experiments/20261130_dasbs_v2/launch.sh <gpu> <sb|ml> [seed]
 set -euo pipefail
 EXP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; EXP_NAME="$(basename "$EXP_DIR")"
@@ -30,7 +31,7 @@ cd "$REPO/cam"
 nohup "$CAM_ACCELERATE" launch --mixed_precision=no --num_processes=1 --main_process_port $((29850 + GPU)) main.py \
     --train_path $D/RB_small_train --valid_path $D/RB_small_valid --test_path $D/RB_small_test \
     --problem mis --valid_samples 64 --seed "$SEED" --method DASBS --model EncodeProcessDecodeTime2 \
-    --num_h 64 --num_l 8 --samples_per_epoch 4000 --batch_size 40 --num_kp 10 --mini_batch_size 10 \
+    --num_h 64 --num_l 8 --samples_per_epoch ${SPE:-4000} --batch_size ${BS:-40} --num_kp ${KP:-10} --mini_batch_size 10 \
     --inner_loop_steps 1 --num_tp 10 --num_t 50 --num_k 20 --num_workers 4 \
     --optimizer AdamW --lr 0.001 --grad_clip 1 --lr_scheduler constant --beta 1.2 \
     --epochs "$EPOCHS" --N_anneal "$EPOCHS" --tau0 1 --tau1 1 --patience 1000 --save_every_epoch \
