@@ -171,7 +171,7 @@ class UniformFlipReference(object):
 
 # ------------------------------------------------------------------ losses
 
-def ratio_bregman(log_prediction, log_target):
+def ratio_bregman(log_prediction, log_target, weight=None):
     """Generalised KL D(a || b) with a = exp(target), b = exp(prediction), averaged. Its minimiser is the conditional
     mean of the RATIO a (math_route2.md §6); regressing log a instead gives exp(E log a), which is not the SB.
     Targets are detached; float64; non-finite values raise instead of being clipped."""
@@ -181,6 +181,8 @@ def ratio_bregman(log_prediction, log_target):
     value = a * (t - p) - a + b
     if not torch.isfinite(value).all():
         raise FloatingPointError('ratio overflow: increase temperature or inspect model logits')
+    if weight is not None:              # importance weights (detached), same shape or broadcastable
+        value = value * weight.detach().double()
     return value.mean()
 
 

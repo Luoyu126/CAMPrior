@@ -58,6 +58,19 @@ Route-2 restart options (docs/20261130/plan_route2_v2.md §3; all off by default
                            exact Phi exceeds c, the minimiser is unchanged where it does not, and huge targets no
                            longer drive the parameters without bound. (Clipping the target instead biases the fixed
                            point: 2C, scripts/sb/dasbs_clip_effect.py.)
+  --dasbs_ctrl_loss dm     controller trained with ctrl-DM plus trajectory importance reweighting (DASBS §5,
+                           App. B.8-B.10) instead of ctrl-AM. Memoryless reference only (alpha = 0, no corrector),
+                           where it equals the WDCE loss of UDNS (Zhu et al. 2025a), i.e. KL(p* || p_u) + const.
+                           Each rollout also returns log w = -H(x1)/tau + sum_k [log p_ref(step k) - log p_u(step k)]
+                           (the tau-leaping chain's exact step probabilities; the first, memoryless step resamples
+                           every bit uniformly under both and cancels); w is softmax-normalised over the num_kp chains
+                           of each graph (DASBS App. B.9) and multiplied by num_kp. Loss: w * generalised KL between
+                           Phi_t(x_t) and the reference endpoint ratio K_{t,1}(x_t^i, x1) / K_{t,1}(x_t, x1), x_t from
+                           the reference bridge, t ~ U[0, 0.99] (the same target as --dasbs_pretrain, now with
+                           on-policy endpoints and weights). The target is bounded by the reference; the energy enters
+                           only through the normalised weights, so the heavy-tailed ctrl-AM ratios (route-2 restart R1:
+                           degenerate state at tau 0.2-0.5, docs/20261130/status_route2_v2.md) do not appear.
+                           Logged per epoch: mean effective sample size / num_kp of the weights (train/ess).
   --dasbs_pretrain LS      warm start (ASBS / Adjoint Sampling pretrain on reference samples by bridge matching):
                            controller-only training on pairs x0 ~ Bernoulli(0.5)^n, x1 uniform from the label set LS
                            (e.g. KaMIS multi-solutions), x_t ~ reference bridge, t ~ U[0, 0.99], target the
@@ -255,6 +268,28 @@ def tau_leap(net, graph, x, reference, grid, return_last=False):
     return (x, prev, q) if return_last else x
 
 
+@torch.no_grad()
+def tau_leap_logw(net, graph, x, reference, grid, q_floor=1e-3):
+    """tau_leap from x (N, K) that also returns, per bit, sum over steps of log p_ref(step) - log p_u(step) (float64):
+    the reference kernel flips a bit over [t_k, t_k+1] w.p. (1 - e^-Gamma) / 2, the sampler w.p. min(1, Gamma/2 Phi).
+    A step with Gamma = inf resamples uniformly under both and contributes 0. The flip probability is capped at
+    1 - q_floor (not 1) so that the proposal keeps every path of the reference (importance sampling needs the support;
+    with a clamp at 1 the reweighted endpoints are biased, tests/test_dasbs_solver.py)."""
+    lw = torch.zeros_like(x, dtype=torch.float64)
+    for k in range(len(grid) - 1):
+        t0, t1 = float(grid[k]), float(grid[k + 1])
+        G = gamma_integral(reference, t0, t1)
+        if math.isinf(G):
+            x = torch.randint(0, 2, x.shape, device=x.device).to(x.dtype)
+            continue
+        qr = -math.expm1(-G) / 2
+        qu = (G / 2 * net.ctrl(graph, x, torch.full_like(x, t0)).double().exp()).clamp(max=1.0 - q_floor)
+        flip = torch.rand_like(qu) < qu
+        lw += torch.where(flip, math.log(qr) - torch.log(qu), math.log1p(-qr) - torch.log1p(-qu))
+        x = torch.where(flip, 1 - x, x)
+    return x, lw
+
+
 class DASBS(ULSolver):
     def __init__(self, args):
         super(DASBS, self).__init__(args)
@@ -291,6 +326,11 @@ class DASBS(ULSolver):
         self.refresh = float(getattr(args, 'dasbs_refresh', 1.0))
         self.store, self.store_tau = {}, None
         self.rollouts = self.reused = 0
+        self.ctrl_dm = getattr(args, 'dasbs_ctrl_loss', 'am') == 'dm'
+        if self.ctrl_dm:
+            assert float(args.dasbs_alpha) == 0 and self.stage_iters[1] == 0 and self.buffer_k == 0, \
+                '--dasbs_ctrl_loss dm: memoryless reference (alpha 0), --dasbs_stage C,0, no buffer'
+        self.ess_sum = self.ess_n = 0.0
         self.pretrain_sets = None
         if args.do_train and getattr(args, 'dasbs_pretrain', None):
             self.pretrain_sets = load_label_sets(args.dasbs_pretrain, args.train_path, args.train_samples)
@@ -319,7 +359,11 @@ class DASBS(ULSolver):
         if 'train/loss' in logger:          # per-epoch training record: cumulative overflow skips (--dasbs_skip_overflow)
             logger = dict(logger, **{'train/skipped': self.skipped, 'train/ctrl_batches': self.ctrl_batches,
                                      'train/tau': float(self.tau), 'train/rollouts': self.rollouts,
-                                     'train/reused': self.reused})
+                                     'train/reused': self.reused,
+                                     'train/ess': self.ess_sum / max(self.ess_n, 1)})
+            if self.ctrl_dm:
+                self.accelerator.print(f"epoch {logger.get('Epoch')}: ess/K {self.ess_sum / max(self.ess_n, 1):.3f}")
+                self.ess_sum = self.ess_n = 0.0
             self.accelerator.print(f"epoch {logger.get('Epoch')}: tau {float(self.tau):.4g}, "
                                    f"{'rescaled' if self.rescale_overflow else 'skipped'} "
                                    f"{self.skipped}/{self.ctrl_batches} controller batches")
@@ -398,6 +442,22 @@ class DASBS(ULSolver):
         return torch.cat(X0, 0).to(dev).float(), torch.cat(X1, 0).to(dev).float()
 
     @torch.no_grad()
+    def weighted_rollout(self, net, graph):
+        """--dasbs_ctrl_loss dm: rollout plus per-node importance weights (N, K): the graph's chain weight
+        softmax_k(log w) * K, log w = -H(x1)/tau + sum over its nodes of the per-bit path log ratio."""
+        dev = self.accelerator.device
+        x0 = torch.randint(0, 2, size=(graph.num_nodes, self.num_kp), device=dev).float()
+        x1, lw = tau_leap_logw(net, graph, x0.clone(), self.reference, self.grid_train)
+        energy, _ = self.problem.energy_func(graph, x1)                    # (G, K)
+        G = energy.shape[0]
+        path = torch.zeros(G, x1.shape[1], dtype=torch.float64, device=dev).index_add_(0, graph.batch, lw)
+        logw = path - energy.double() / float(self.tau)
+        w = torch.softmax(logw, dim=1)
+        self.ess_sum += float((1.0 / (w ** 2).sum(1) / w.shape[1]).sum()); self.ess_n += G
+        self.rollouts += 1
+        return x0, x1, (w * w.shape[1])[graph.batch].to(x1.dtype)
+
+    @torch.no_grad()
     def generate_data(self, graph):
         C, R = self.stage_iters
         self.phase = 'controller' if self.iteration % (C + R) < C else 'corrector'
@@ -414,23 +474,33 @@ class DASBS(ULSolver):
             def rollout():
                 x0 = torch.randint(0, 2, size=(graph.num_nodes, self.num_kp), device=self.accelerator.device).float()
                 return x0, tau_leap(net, graph, x0.clone(), self.reference, self.grid_train)
+            if self.ctrl_dm:
+                x0, x1, w = self.weighted_rollout(net, graph)
+                buffer = BatchBuffer()
+                buffer.add(list(zip(x0.unbind(1), x1.unbind(1), w.unbind(1))))
+                return buffer.get_dataset()
             x0, x1 = self.buffered_pairs(graph, rollout) if self.buffer_k > 0 else rollout()
         buffer = BatchBuffer()
         buffer.add(list(zip(x0.unbind(1), x1.unbind(1))))
         return buffer.get_dataset()
 
     def train_batch(self, graph, batch):
-        x0, x1 = (b.T.repeat_interleave(self.replicas, 1) for b in batch)       # (N, B * replicas)
+        cols = [b.T.repeat_interleave(self.replicas, 1) for b in batch]          # (N, B * replicas)
+        x0, x1 = cols[0], cols[1]
+        weight = cols[2] if len(cols) > 2 else None                           # --dasbs_ctrl_loss dm
         net = self.accelerator.unwrap_model(self.model)
         if self.ema is not None:            # the previous optimizer step's parameters enter the average here
             if self.ema_device != x0.device:
                 self.ema.to(x0.device); self.ema_device = x0.device
             ema_update(self.ema, net, self.ema_decay)
-        if self.phase == 'controller' and self.pretrain_sets is not None:      # warm start: ctrl-DM on labels
+        if self.phase == 'controller' and (self.pretrain_sets is not None or self.ctrl_dm):
+            # ctrl-DM: warm start on labels (no weight), or on-policy endpoints with importance weights
             t = (torch.rand(x0.shape[1], device=x0.device) * 0.99)[None, :].expand_as(x0)
             xt = self.reference.sample_bridge(x0, x1, t).to(x0.dtype)
             target = self.reference.endpoint_flip_log_ratio(xt, x1, t, torch.ones_like(t))
-            return D.ratio_bregman(self.model(graph, xt, t.to(x0.dtype)), target)
+            if self.ctrl_dm:
+                self.ctrl_batches += 1
+            return D.ratio_bregman(self.model(graph, xt, t.to(x0.dtype)), target, weight)
         if self.phase == 'controller':
             t = torch.rand(x0.shape[1], device=x0.device)[None, :].expand_as(x0)
             xt = self.reference.sample_bridge(x0, x1, t).to(x0.dtype)
