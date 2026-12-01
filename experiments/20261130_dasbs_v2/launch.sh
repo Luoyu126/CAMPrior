@@ -5,7 +5,8 @@
 # the warm-started sampler is already near-feasible and a near-uniform high-temperature target would undo it.
 # Modes: sb (log-linear alpha 0.5, controller 200 + corrector 100 iterations per stage) or ml (memoryless, controller only).
 # Env: TAUS (default 2,1,0.5,0.2,0.1,0.05), STAGE (epochs per temperature, default 20), BUF (default 32), REFRESH
-#      (default 0.3), INIT (checkpoint, default the pretrain run's last EMA epoch of the same mode), TAG.
+#      (default 0.3), INIT (checkpoint, default the pretrain run's last EMA epoch of the same mode), TAG,
+#      LOSS (controller loss am | dm, default am; dm = ctrl-DM with importance weights, mode ml and BUF=0 only).
 # Usage: bash experiments/20261130_dasbs_v2/launch.sh <gpu> <sb|ml> [seed]
 set -euo pipefail
 EXP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; EXP_NAME="$(basename "$EXP_DIR")"
@@ -36,6 +37,6 @@ nohup "$CAM_ACCELERATE" launch --mixed_precision=no --num_processes=1 --main_pro
     --dasbs_schedule log_linear --dasbs_gamma 1 "${REF[@]}" --dasbs_replicas 2 --dasbs_corrector_time zero \
     --dasbs_grid quadratic --dasbs_cap --dasbs_ema 0.999 --dasbs_rescale_overflow \
     --dasbs_buffer "$BUF" --dasbs_refresh "$REFRESH" --dasbs_tau_steps "$TAUS" --dasbs_stage_epochs "$STAGE" \
-    --dasbs_lr_low 0.0005 --dasbs_lr_low_tau 2 --checkpoint "$INIT" \
+    --dasbs_lr_low 0.0005 --dasbs_lr_low_tau 2 --checkpoint "$INIT" --dasbs_ctrl_loss "${LOSS:-am}" \
     --do_train --save_dir "$OUT" --wandb_name SLVUL --wandb_run_name "$RUN" > "$OUT/train.log" 2>&1 &
 echo "$RUN pid $! gpu $GPU"
