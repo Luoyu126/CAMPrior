@@ -54,7 +54,14 @@ class MetaSolver(object):
         else:
             test_dataset = dataset(args.test_path, self.dtype, args.test_samples, args)
 
-        accelerator = Accelerator(gradient_accumulation_steps=args.gradient_accumulation_steps, log_with="wandb")
+        kwargs_handlers = []
+        if getattr(args, 'method', None) == 'DASBS':
+            # DASBS trains one of its two networks per step (controller or corrector), so under multi-GPU DDP the
+            # idle one has no gradient; single-process runs are unaffected.
+            from accelerate.utils import DistributedDataParallelKwargs
+            kwargs_handlers.append(DistributedDataParallelKwargs(find_unused_parameters=True))
+        accelerator = Accelerator(gradient_accumulation_steps=args.gradient_accumulation_steps, log_with="wandb",
+                                  kwargs_handlers=kwargs_handlers)
         accelerator.init_trackers(
             project_name=args.wandb_name,
             config=vars(args),
