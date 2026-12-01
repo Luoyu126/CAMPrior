@@ -2,20 +2,24 @@
 validation-anchor graph, 20 chains). Per step: mean set size and violated edges, the predicted log Phi and flip
 probability on selected / unselected bits; at the end state, the ctrl-AM target log ratios vs the prediction.
 Used for 2C round 2 (docs/20261125/status.md): every flip probability 1 = the degenerate fixed point.
-Usage (from cam/, env.sh sourced): CAM_DIR=$PWD CUDA_VISIBLE_DEVICES=g python scripts/sb/dasbs_probe.py CKPT ALPHA STEPS"""
+Usage (from cam/, env.sh sourced): CAM_DIR=$PWD CUDA_VISIBLE_DEVICES=g python scripts/sb/dasbs_probe.py CKPT ALPHA STEPS
+Route-2 restart checkpoints (no ctrl_tau buffer, --dasbs_cap): set PROBE_TAU=<training tau> and PROBE_CAP=1."""
 import sys, os, math, torch
 sys.path.insert(0, os.environ['CAM_DIR'])
 import models
 from datasets.mis import Dataset
-from solvers.dasbs import DASBSNet, corrector_log_bound, gamma_integral
+from solvers.dasbs import DASBSNet, corrector_log_bound, gamma_integral, make_cap_fn
 from utils import dasbs as D
 ckpt, alpha, steps = sys.argv[1], float(sys.argv[2]), int(sys.argv[3])
 ref = D.UniformFlipReference('log_linear', 1.0, alpha)
 ctrl = models.EncodeProcessDecodeTime2(n_layers=8, hidden_dim=64, out_channels=1, problem='mis', time_scale=1000)
 corr = models.EncodeProcessDecode(n_layers=8, hidden_dim=64, out_channels=1, problem='mis', time_scale=1000)
-net = DASBSNet(ctrl, corr, corrector_log_bound(ref), ctrl_scale=True).cuda().eval()
-net.load_state_dict(torch.load(ckpt, map_location='cuda', weights_only=True))
-tau = float(net.ctrl_tau); print('ctrl_tau', tau)
+sd = torch.load(ckpt, map_location='cuda', weights_only=True)
+v2 = 'ctrl_tau' not in sd
+cap = make_cap_fn(ref, float(torch.diff(D.time_grid(steps, 'quadratic')).min())) if os.environ.get('PROBE_CAP') else None
+net = DASBSNet(ctrl, corr, corrector_log_bound(ref), ctrl_scale=not v2, cap_fn=cap).cuda().eval()
+net.load_state_dict(sd)
+tau = float(os.environ['PROBE_TAU']) if v2 else float(net.ctrl_tau); print('ctrl_tau', tau)
 ds = Dataset('/usr0/home/shengyuf/yunyi/data/rb_small_valanchor', torch.float32, 1)
 g = ds[0].cuda(); n = g.num_nodes; g.batch = torch.zeros(n, dtype=torch.long, device='cuda')
 A = torch.zeros(n, n, device='cuda'); A[g.edge_index[0], g.edge_index[1]] = 1
