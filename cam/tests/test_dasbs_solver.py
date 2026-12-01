@@ -31,7 +31,8 @@ from torch_geometric.data import Data  # noqa: E402
 
 from envs.mis import Env  # noqa: E402
 from solvers.dasbs import (DASBSNet, controller_target, corrector_log_bound, corrector_pairs,  # noqa: E402
-                           ema_update, flip_delta, normalized_bregman, rescaled_loss, tau_leap)
+                           ema_update, flip_delta, normalized_bregman, rescaled_loss, tau_leap,
+                           tau_leap_logw)
 import solvers.dasbs as dasbs_mod  # noqa: E402
 from utils import dasbs as D  # noqa: E402
 from utils import dasbs_exact as de  # noqa: E402
@@ -396,6 +397,35 @@ def main():
             print(f'FAIL {name}\n{traceback.format_exc()}', flush=True)
     print(f'{len(tests)-failed}/{len(tests)} passed')
     sys.exit(1 if failed else 0)
+
+
+def test_ctrl_dm_importance_weights_recover_boltzmann():
+    """--dasbs_ctrl_loss dm: with an arbitrary (wrong) controller under the memoryless reference, the self-normalised
+    weights exp(-H(x1)/tau + sum_k log p_ref(step) - log p_u(step)) reweight the sampler's endpoints to the Boltzmann
+    target exp(-H/tau)/Z (checks the per-step path log ratios of tau_leap_logw). The controller is moderate so that
+    the effective sample size is large (about 2e4 of 2e5); for controllers far from the target (3x this one) the ESS
+    falls to ~10 and the self-normalised estimate is dominated by Monte-Carlo error (TV ~0.5), not by a bias."""
+    torch.manual_seed(0)
+    A = np.array([[0, 1, 1, 0], [1, 0, 1, 0], [1, 1, 0, 1], [0, 0, 1, 0]])
+    g = graph_of(A); n = len(A); tau = 0.7
+    env = Env(SimpleNamespace(beta=BETA, mis_decoding='greedy'))
+    ref = D.UniformFlipReference('log_linear', 1.0, 0.0)
+
+    class Fake(object):                                  # log Phi depends on x, t and the node; large values clamp
+        def ctrl(self, graph, x, t):
+            return 0.3 * (0.8 * x - 0.5 + 2.0 * t + torch.arange(n, dtype=x.dtype)[:, None] * 0.3)
+    grid = D.time_grid(8, 'quadratic')
+    K = 200000
+    x1, lw = tau_leap_logw(Fake(), g, torch.zeros(n, K), ref, grid)
+    energy, _ = env.energy_func(g, x1)
+    logw = lw.sum(0) - energy[0].double() / tau
+    w = torch.softmax(logw, 0)
+    code = (x1.T.long() * (2 ** torch.arange(n))).sum(1)
+    est = torch.zeros(2 ** n, dtype=torch.float64).index_add_(0, code, w)
+    X = D.states(n).float()                               # (2^n, n) LSB order, matches code
+    E, _ = env.energy_func(graph_of(A), X.T)
+    p = torch.softmax(-E[0].double() / tau, 0)
+    assert (est - p).abs().sum() / 2 < 0.02, float((est - p).abs().sum() / 2)
 
 
 if __name__ == '__main__':
