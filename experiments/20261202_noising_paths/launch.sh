@@ -4,7 +4,8 @@
 # steps trained, AdamW 2e-4 cosine decay, weight decay 1e-4, 8 layers x 64, no time input (EncodeProcessDecode),
 # best.pt on 64 validation graphs (20 chains). The global batch is split over the listed GPUs (DDP). After training,
 # best.pt is evaluated on the 1000 test graphs (evaluate.sh).
-# Env: EPOCHS (default 50), TRAJ (trajectory / start-point file, default the 64-chain one), TAG (run name suffix).
+# Env: EPOCHS (default 50), TRAJ (trajectory / start-point file, default the 64-chain one), TAG (run name suffix),
+#      MODEL (default EncodeProcessDecode), EXTRA (extra main.py arguments), NOEVAL=1 (no test evaluation, e.g. for F).
 # Usage: bash experiments/20261202_noising_paths/launch.sh <gpu list, e.g. 0,1> <fm|antirlsa|rlsa> <seed>
 set -euo pipefail
 EXP_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"; EXP_NAME="$(basename "$EXP_DIR")"
@@ -26,10 +27,10 @@ D=/usr1/shengyuf/MIS
 cd "$REPO/cam"
 nohup bash -c "\"$CAM_ACCELERATE\" launch --mixed_precision=no --num_processes=$NP --main_process_port $((29700 + ${GPU%%,*})) main.py \
     --train_path $D/RB_small_train --valid_path $D/RB_small_valid --test_path $D/RB_small_test \
-    --problem mis --valid_samples 64 --seed $SEED --method NoisePath --model EncodeProcessDecode --num_h 64 --num_l 8 \
+    --problem mis --valid_samples 64 --seed $SEED --method NoisePath --model ${MODEL:-EncodeProcessDecode} --num_h 64 --num_l 8 \
     --num_tp 50 --num_kp 4 --num_k 20 --batch_size $BS --epochs $EPOCHS --lr 2e-4 --optimizer AdamW --weight_decay 1e-4 \
     --lr_scheduler cosine-decay --patience 1000 --use_activation_checkpoint --num_workers 4 \
-    --np_noise $ARM --np_traj $TRAJ --save_every_epoch \
+    --np_noise $ARM --np_traj $TRAJ --save_every_epoch ${EXTRA:-} \
     --do_train --save_dir \"$OUT\" --wandb_name SLVUL --wandb_run_name $RUN > \"$OUT/train.log\" 2>&1 \
-  && bash \"$EXP_DIR/evaluate.sh\" ${GPU%%,*} \"$OUT\" > \"$OUT/test.log\" 2>&1" > /dev/null 2>&1 &
+  && { [ -n \"${NOEVAL:-}\" ] || bash \"$EXP_DIR/evaluate.sh\" ${GPU%%,*} \"$OUT\" > \"$OUT/test.log\" 2>&1; }" > /dev/null 2>&1 &
 echo "$RUN pid $! gpu $GPU (batch $BS per GPU)"
