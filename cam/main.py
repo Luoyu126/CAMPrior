@@ -99,6 +99,9 @@ def main():
     parser.add_argument('--dasbs_lr_low_tau', type=float, default=2.0)
     parser.add_argument('--dasbs_cap', action='store_true', help='DASBS: smooth cap log Phi <= log(2 / Gamma(t, t + h))')
     parser.add_argument('--dasbs_pretrain', type=str, default=None, help='DASBS: warm-start the controller on this label set (ctrl-DM)')
+    parser.add_argument('--np_noise', type=str, default='fm', choices=['fm', 'antirlsa', 'rlsa'], help='NoisePath: noising path')
+    parser.add_argument('--np_traj', type=str, default=None, help='NoisePath: RLSA trajectories / start points (scripts/sb/rlsa_trajectories.py)')
+    parser.add_argument('--np_tau', type=float, default=0.1, help='NoisePath: anti-RLSA noising temperature')
     parser.add_argument('--dasbs_ctrl_loss', type=str, default='am', choices=['am', 'dm'], help='DASBS: controller loss, ctrl-AM or ctrl-DM with trajectory importance weights (memoryless only)')
     parser.add_argument('--label_temp', type=float, default=1.0, help="temperature of --label_choice tilted (in set-size units)")
     # local addition (UPSTREAM.md item 45): per-graph weights of the DIFUSCO loss
@@ -187,6 +190,9 @@ def main():
     elif args.method == 'DASBS':
         from solvers.dasbs import DASBS   # local addition (UPSTREAM.md item 71)
         solver = DASBS(args)
+    elif args.method == 'NoisePath':
+        from solvers.noise_path import NoisePath   # local addition (docs/20261202/plan_noising_paths.md)
+        solver = NoisePath(args)
     else:
         raise NotImplementedError
         
