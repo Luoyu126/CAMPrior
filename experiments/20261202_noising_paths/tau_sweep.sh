@@ -18,8 +18,6 @@ for t in 0.3 1.0 3.0; do
 done
 cd "$REPO"; L=experiments/20261202_noising_paths/launch.sh
 export EPOCHS=100
-TRAJ=$D/tau0.01_k256.pt TAG=e100tau0.01 bash $L 0,1 rlsa 0
-TRAJ=$D/tau0.3_k256.pt TAG=e100tau0.3 bash $L 2,3 rlsa 0
-TRAJ=$D/tau1.0_k256.pt TAG=e100tau1.0 bash $L 4,5 rlsa 0
-TRAJ=$D/tau3.0_k256.pt TAG=e100tau3.0 bash $L 6,7 rlsa 0
-TRAJ=$D/tau0.01_k256.pt TAG=e100tau0.01 bash $L 8,9 fm 0
+TRAJ=$D/tau0.3_k256.pt TAG=e100tau0.3 bash $L 0,1,2 rlsa 0
+TRAJ=$D/tau1.0_k256.pt TAG=e100tau1.0 bash $L 3,4,5 rlsa 0
+TRAJ=$D/tau3.0_k256.pt TAG=e100tau3.0 bash $L 6,7,8 rlsa 0
