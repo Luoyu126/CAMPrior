@@ -7,6 +7,11 @@ greedy-decoded (the evaluation's decoder, mis_decoding 'continuous'):
     s_0 .. s_30   RLSA steps 0 .. 30 (the fast descent, every step)
     s_31 .. s_49  19 log-spaced RLSA steps in (30, steps]
     s_50          the greedy decoding of s_49 (an independent set)
+With --ckpt_mode energy (instead of the default log points above), the 50 recorded RLSA steps are chosen so that the
+mean energy drops by equal amounts between consecutive points (equal progress per coarse step): a pilot run on the first
+--pilot graphs records the mean energy at every RLSA step, and point j is the first step where the normalised drop
+(E(0) - E(s)) / (E(0) - E(end)) reaches j / 49 (steps strictly increasing, the last one = --steps). This suits higher
+temperatures, where most progress happens late in the annealing.
 Only the chains whose decoded size equals the best decoded size of the graph are kept (at most --max_keep): their s_50 are the noising
 start points x* of all three arms, and their reversed paths s_50 -> s_0 are arm 3's noising trajectories.
 
@@ -34,6 +39,35 @@ def checkpoints(steps):
     late = np.unique(np.round(np.geomspace(30, steps, 20)).astype(int))[1:]
     assert len(late) == 19, late
     return list(range(31)) + late.tolist()
+
+
+def energy_checkpoints(env, ds, n, k, steps, tau0, d, gen, dev):
+    """Equal-progress RLSA steps from the mean energy curve of the first n graphs."""
+    curve = torch.zeros(steps + 1, dtype=torch.float64)
+    for i in range(min(n, len(ds))):
+        g = ds[i].to(dev); m = g.num_nodes
+        g.A = torch.sparse_coo_tensor(g.edge_index, g.edge_weight, (m, m)).to_sparse_csr()
+        g.batch = torch.zeros(m, dtype=torch.long, device=dev)
+        sched = TempScheduler('linear', tau0, 0.0, 0, steps, 0)
+        x = torch.randint(0, 2, (m, k), generator=gen, device=dev).float()
+        e, grad = env.energy_func(g, x, True)
+        curve[0] += e.mean().item()
+        for s in range(steps):
+            delta = grad * (2 * x - 1) / 2
+            thr = -torch.kthvalue(-delta, d, dim=0, keepdim=True).values
+            p = torch.sigmoid((delta - thr) / sched(s))
+            x = torch.where(torch.rand(x.shape, generator=gen, device=dev) < p, 1 - x, x)
+            e, grad = env.energy_func(g, x, True)
+            curve[s + 1] += e.mean().item()
+    prog = (curve[0] - curve) / (curve[0] - curve[-1])
+    prog = torch.cummax(prog, 0).values
+    pts = [0]
+    for j in range(1, 49):
+        s = int(torch.nonzero(prog >= j / 49)[0])
+        pts.append(max(s, pts[-1] + 1))
+    pts.append(steps)
+    assert len(pts) == 50 and all(b > a for a, b in zip(pts, pts[1:])), pts
+    return pts
 
 
 def run_graph(env, g, k, steps, tau0, d, gen, record, max_keep=None):
@@ -72,6 +106,10 @@ def main():
     ap.add_argument('--d', type=int, default=5)
     ap.add_argument('--beta', type=float, default=1.02)
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--ckpt_mode', choices=['log', 'energy'], default='log')
+    ap.add_argument('--pilot', type=int, default=16)
+    ap.add_argument('--pilot_only', action='store_true', help='print the energy checkpoints and exit')
+    ap.add_argument('--checkpoints', type=str, default=None, help='comma list of 50 RLSA steps (overrides --ckpt_mode)')
     ap.add_argument('--max_keep', type=int, default=None, help='keep at most this many best chains per graph')
     ap.add_argument('--limit', type=int, default=-1)
     ap.add_argument('--shard', type=int, default=0)
@@ -93,8 +131,18 @@ def main():
     env = Env(SimpleNamespace(beta=a.beta, mis_decoding='continuous'))
     ds = Dataset(a.graphs, torch.float32, a.limit)
     files = [os.path.basename(f) for f in ds.files] if hasattr(ds, 'files') else None
-    record = checkpoints(a.steps)
     gen = torch.Generator(device=dev); gen.manual_seed(a.seed * 1000 + a.shard)
+    if a.checkpoints:
+        record = [int(v) for v in a.checkpoints.split(',')]
+        assert len(record) == 50 and record[0] == 0
+    elif a.ckpt_mode == 'energy':
+        pg = torch.Generator(device=dev); pg.manual_seed(12345)
+        record = energy_checkpoints(env, ds, a.pilot, a.k, a.steps, a.tau0, a.d, pg, dev)
+        print('energy checkpoints:', ','.join(map(str, record)), flush=True)
+        if a.pilot_only:
+            return
+    else:
+        record = checkpoints(a.steps)
     out = {k: [] for k in KEYS}
     for i in range(a.shard, len(ds), a.num_shards):
         g = ds[i].to(dev)
