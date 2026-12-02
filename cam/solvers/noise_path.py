@@ -9,6 +9,13 @@ arms share one pipeline and differ only in the noising path from a start point x
                        (sb_utils.rlsa_noise_step; Shengyu's sbrlsa)                                          arm 2
   --np_noise rlsa      the stored RLSA trajectory that produced x*, reversed (scripts/sb/rlsa_trajectories.py:
                        s_50 = x* the greedy decoding, s_49 .. s_0 RLSA from a uniform state)                 arm 3
+  --np_noise learned   a learned noising network F (--np_noiser, trained with --np_role noise) rolled out from x*;
+                       with --np_real_frac rho, each (graph, column) instead uses its stored RLSA trajectory w.p. rho
+                       (arm 3b, plan §7: F learned on high-temperature RLSA for diverse noising paths, x* and the real
+                       transitions from low-temperature RLSA)
+--np_role noise trains F itself: from x_t and the time t/T (F gets a time input, --model EncodeProcessDecodeTime2)
+predict, per node, whether it flips in noising step t, on the stored trajectories reversed (x_0 = x*, x_T = s_0).
+Its validation objective is the same BCE on held-out trajectories (--np_valid_traj, validation graphs; lower is better).
 Start points: for every training graph and trajectory column, x* = s_50 of a random stored RLSA chain of that graph
 (--np_traj; the chains that reached the graph's best decoded size), for all three arms.
 Training (Shengyu's sb_all_steps): all T = --num_tp steps of --num_kp trajectories per graph; from x_{t+1} predict,
@@ -55,6 +62,15 @@ def antirlsa_noise_step(problem, graph, x, untouched, t, T, tau):
     return flip, picked
 
 
+def load_traj(path, dataset):
+    d = torch.load(path, weights_only=False)
+    files = [f.split('/')[-1] for f in dataset.files] if hasattr(dataset, 'files') else None
+    if files is not None:
+        n = min(len(files), len(d['files']))
+        assert d['files'][:n] == files[:n], f'{path} does not match the graphs'
+    return d['traj']
+
+
 class NoisePath(SLSolver):
     def __init__(self, args):
         super(NoisePath, self).__init__(args)
@@ -62,8 +78,20 @@ class NoisePath(SLSolver):
         self.T = args.num_tp
         self.noise = args.np_noise
         self.tau = args.np_tau
+        self.role = getattr(args, 'np_role', 'denoise')
+        self.real_frac = float(getattr(args, 'np_real_frac', 0.5))
         self.chunk_steps = 5
         self.traj = None
+        self.valid_traj = None
+        self.noiser = None
+        if args.do_train and self.role == 'noise' and getattr(args, 'np_valid_traj', None):
+            self.valid_traj = load_traj(args.np_valid_traj, self.valid_loader.dataset)
+        if args.do_train and self.noise == 'learned' and self.role == 'denoise':
+            import models
+            F = getattr(models, args.np_noiser_model)(n_layers=args.num_l, hidden_dim=args.num_h, out_channels=1,
+                                                       problem=args.problem, time_scale=self.time_scale)
+            F.load_state_dict(torch.load(args.np_noiser, map_location='cpu', weights_only=True))
+            self.noiser = F.to(self.accelerator.device).eval().requires_grad_(False)
         if args.do_train:
             d = torch.load(args.np_traj, weights_only=False)
             files = [f.split('/')[-1] for f in self.train_loader.dataset.files] \
@@ -72,7 +100,8 @@ class NoisePath(SLSolver):
                 assert d['files'][:len(files)] == files, 'trajectory file does not match the training graphs'
             self.traj = d['traj']
             assert self.traj[0].shape[1] == self.T + 1, f'trajectories have {self.traj[0].shape[1] - 1} steps'
-        self.accelerator.print(f'NoisePath: noise {self.noise}, T {self.T}, no time input ({args.model})')
+        self.accelerator.print(f'NoisePath: role {self.role}, noise {self.noise}, T {self.T}, model {args.model}'
+                               + (f', real fraction {self.real_frac}' if self.noiser is not None else ''))
 
     def pick(self, graph, K):
         """(T+1, N, K) stored trajectories s_0 .. s_T of K random kept chains per graph (device floats)."""
@@ -88,8 +117,22 @@ class NoisePath(SLSolver):
     def noising(self, graph, K):
         """Noising trajectory x_0 = x* .. x_T: states (T+1, N, K), flips (T, N, K) bool."""
         S = self.pick(graph, K)
-        if self.noise == 'rlsa':
+        if self.noise == 'rlsa' or self.role == 'noise':
             states = S.flip(0)                                                   # x_t = s_{T-t}
+            return states, states[1:] != states[:-1]
+        if self.noise == 'learned':
+            real = S.flip(0)
+            x = S[-1]
+            states = [x]
+            for t in range(self.T):
+                tt = torch.full_like(x, t / self.T)
+                p = torch.sigmoid(self.noiser(graph, x.unsqueeze(-1), tt).squeeze(-1).float())
+                x = torch.where(torch.rand_like(p) < p, 1 - x, x)
+                states.append(x)
+            gen = torch.stack(states)
+            B = int(graph.batch.max()) + 1
+            use_real = (torch.rand(B, K, device=x.device) < self.real_frac)[graph.batch]   # (N, K)
+            states = torch.where(use_real.unsqueeze(0), real, gen)
             return states, states[1:] != states[:-1]
         x = S[-1]
         states, flips = [x], []
@@ -112,6 +155,9 @@ class NoisePath(SLSolver):
         x_next = states[1:].permute(1, 0, 2).reshape(N, self.T * K)
         target = flips.permute(1, 0, 2).reshape(N, self.T * K).float()
         time = ((torch.arange(self.T, device=x_next.device) + 1).float() / self.T).repeat_interleave(K).expand(N, -1)
+        if self.role == 'noise':     # F: from x_t at time t/T predict the flips of noising step t
+            x_next = states[:-1].permute(1, 0, 2).reshape(N, self.T * K)
+            time = (torch.arange(self.T, device=x_next.device).float() / self.T).repeat_interleave(K).expand(N, -1)
 
         def chunk_loss(xc, tc, yc):
             logits = self.model(graph, xc.unsqueeze(-1), tc).squeeze(-1)
@@ -122,8 +168,25 @@ class NoisePath(SLSolver):
                    for j in range(0, self.T * K, cols)) / target.numel()
         return loss
 
+    @torch.no_grad()
+    def noise_valid_loss(self, graph):
+        """--np_role noise: BCE of F on the held-out trajectories of this validation graph (lower is better)."""
+        i = int(torch.as_tensor(graph.idx).reshape(-1)[0])
+        S = self.valid_traj[i][:16].to(self.accelerator.device).float()
+        states = S.flip(1).permute(1, 2, 0)                                     # (T+1, n, K), x_0 = x*
+        tot, cnt = 0.0, 0
+        for t in range(self.T):
+            tt = torch.full_like(states[t], t / self.T)
+            logits = self.model(graph, states[t].unsqueeze(-1), tt).squeeze(-1).float()
+            flip = (states[t + 1] != states[t]).float()
+            tot += nn.functional.binary_cross_entropy_with_logits(logits, flip, reduction='sum').item()
+            cnt += flip.numel()
+        return torch.tensor(tot / cnt, device=self.accelerator.device)
+
     def evaluate_single(self, graph):
         build_A(graph)
+        if self.role == 'noise':
+            return self.noise_valid_loss(graph)
         best = []
         for _ in range(self.num_repetition):
             x = torch.bernoulli(torch.full((graph.num_nodes, self.num_k), 0.5, device=self.accelerator.device))
