@@ -318,6 +318,21 @@ class SLSolver(NNSolver):
             if wait == self.patience:
                 self.accelerator.print('Early stop')
                 break
+            # Local patch (docs/20261202/plan_noising_paths.md §7): --ma_stop W,delta,P stops when the W-epoch moving
+            # average of the validation objective (lower is better) has not improved by delta for P epochs.
+            ma = getattr(args, 'ma_stop', None)
+            if ma:
+                W, delta, P = ma.split(','); W, delta, P = int(W), float(delta), int(P)
+                hist = getattr(self, '_ma_hist', []); hist.append(obj_result); self._ma_hist = hist
+                if len(hist) >= W:
+                    m = sum(hist[-W:]) / W
+                    if m < getattr(self, '_ma_best', float('inf')) - delta:
+                        self._ma_best, self._ma_since = m, 0
+                    else:
+                        self._ma_since = getattr(self, '_ma_since', 0) + 1
+                    if self._ma_since >= P:
+                        self.accelerator.print(f'Early stop (moving average {m:.4f}, best {self._ma_best:.4f})')
+                        break
 
 # Unsupervised solver
 class ULSolver(NNSolver):
