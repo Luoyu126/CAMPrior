@@ -7,7 +7,7 @@ greedy-decoded (the evaluation's decoder, mis_decoding 'continuous'):
     s_0 .. s_30   RLSA steps 0 .. 30 (the fast descent, every step)
     s_31 .. s_49  19 log-spaced RLSA steps in (30, steps]
     s_50          the greedy decoding of s_49 (an independent set)
-Only the chains whose decoded size equals the best decoded size of the graph are kept: their s_50 are the noising
+Only the chains whose decoded size equals the best decoded size of the graph are kept (at most --max_keep): their s_50 are the noising
 start points x* of all three arms, and their reversed paths s_50 -> s_0 are arm 3's noising trajectories.
 
 Output (torch.save): {'files', 'traj': [uint8 (K_i, 51, n_i) per graph], 'best_size', 'label_size', 'meta'}, graphs in
@@ -36,7 +36,7 @@ def checkpoints(steps):
     return list(range(31)) + late.tolist()
 
 
-def run_graph(env, g, k, steps, tau0, d, gen, record):
+def run_graph(env, g, k, steps, tau0, d, gen, record, max_keep=None):
     n = g.num_nodes
     sched = TempScheduler('linear', tau0, 0.0, 0, steps, 0)
     x = torch.randint(0, 2, (n, k), generator=gen, device=g.x.device).float()
@@ -58,7 +58,7 @@ def run_graph(env, g, k, steps, tau0, d, gen, record):
     states.append(sol)
     S = torch.stack(states, 0).permute(2, 0, 1)    # (K, 51, n)
     size = sol.sum(0)
-    keep = size == size.max()
+    keep = (size == size.max()).nonzero().view(-1)[:max_keep]
     return S[keep].to(torch.uint8).cpu(), size.max().item()
 
 
@@ -72,6 +72,7 @@ def main():
     ap.add_argument('--d', type=int, default=5)
     ap.add_argument('--beta', type=float, default=1.02)
     ap.add_argument('--seed', type=int, default=0)
+    ap.add_argument('--max_keep', type=int, default=None, help='keep at most this many best chains per graph')
     ap.add_argument('--limit', type=int, default=-1)
     ap.add_argument('--shard', type=int, default=0)
     ap.add_argument('--num_shards', type=int, default=1)
@@ -100,7 +101,7 @@ def main():
         n = g.num_nodes
         g.A = torch.sparse_coo_tensor(g.edge_index, g.edge_weight, (n, n)).to_sparse_csr()
         g.batch = torch.zeros(n, dtype=torch.long, device=dev)
-        S, best = run_graph(env, g, a.k, a.steps, a.tau0, a.d, gen, record)
+        S, best = run_graph(env, g, a.k, a.steps, a.tau0, a.d, gen, record, a.max_keep)
         out['index'].append(i); out['files'].append(files[i] if files else str(i))
         out['traj'].append(S); out['best_size'].append(best); out['label_size'].append(g.x.sum().item())
         if len(out['index']) % 200 == 0:
